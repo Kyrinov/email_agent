@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.pyo
+*.db
+credentials/client_secret.json
+credentials/token.json
+.pytest_cache/
