@@ -1,4 +1,5 @@
 import logging
+import re
 import string
 
 from email_config import EmailAgentConfig
@@ -6,6 +7,21 @@ from gmail_client import GmailClient
 from store import EmailStore
 
 log = logging.getLogger(__name__)
+
+# Patterns that look like secrets/codes and trigger model refusals
+_SENSITIVE_PATTERNS = re.compile(
+    r"("
+    r"[A-Za-z0-9\-_]{20,}"          # long tokens/hashes
+    r"|https?://\S{50,}"             # very long URLs (often contain tokens)
+    r"|code[:\s]+\S{6,}"             # "code: XXXXXX" patterns
+    r"|verify[:\s]+\S{6,}"          # verification codes
+    r"|password[:\s]+\S+"            # passwords
+    r"|Bearer\s+\S+"                 # auth headers
+    r"|sk-[a-zA-Z0-9\-_]+"          # API keys
+    r"|ghp_[a-zA-Z0-9]+"            # GitHub tokens
+    r")",
+    re.IGNORECASE,
+)
 
 _STOPWORDS = {
     "to", "the", "a", "an", "is", "are", "about", "for", "re", "fwd",
@@ -55,14 +71,21 @@ class StyleEngine:
 
         body_limit = self.config.style_example_body_limit
         lines = ["--- WRITING STYLE EXAMPLES (from your sent emails) ---", ""]
-        for i, e in enumerate(examples, 1):
+        included = 0
+        for e in examples:
             recipient = e.get("recipient", "")
             subject = e.get("subject", "(no subject)")
             body = (e.get("body") or "").strip()[:body_limit]
-            lines.append(f"Example {i} — To: {recipient} | Subject: {subject}")
+            # Skip examples that contain tokens/codes/secrets — they cause model refusals
+            if _SENSITIVE_PATTERNS.search(body) or _SENSITIVE_PATTERNS.search(subject):
+                continue
+            included += 1
+            lines.append(f"Example {included} — To: {recipient} | Subject: {subject}")
             lines.append(body)
             lines.append("")
         lines.append("--- END EXAMPLES ---")
+        if included == 0:
+            return ""
         return "\n".join(lines)
 
     def is_synced(self) -> bool:

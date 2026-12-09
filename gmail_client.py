@@ -41,6 +41,17 @@ def _decode_body(payload: dict) -> str:
     return ""
 
 
+def _parse_address_list(header_value: str) -> list[dict]:
+    """Parse an email header like 'John Doe <john@example.com>, jane@example.com'
+    into [{"display": "John Doe", "email": "john@example.com"}, ...]."""
+    import email.utils
+    results = []
+    for display_name, addr in email.utils.getaddresses([header_value]):
+        if addr:
+            results.append({"display": display_name or addr.split("@")[0], "email": addr})
+    return results
+
+
 def _parse_headers(headers: list[dict]) -> dict:
     """Extract common headers into a flat dict."""
     result = {}
@@ -73,6 +84,7 @@ class GmailClient:
     def __init__(self, config: EmailAgentConfig):
         self.config = config
         self._service = None
+        self._pending_flow = None  # Holds the OAuth flow between URL generation and code exchange
         self._assert_no_destructive_methods()
 
     def _assert_no_destructive_methods(self) -> None:
@@ -127,7 +139,7 @@ class GmailClient:
         log.info("Gmail API authenticated.")
 
     def _get_auth_url(self) -> str:
-        """Generate the OAuth authorization URL without starting an interactive prompt."""
+        """Generate the OAuth authorization URL and store the flow for code exchange."""
         if not os.path.exists(self.config.client_secret_path):
             raise FileNotFoundError(
                 f"client_secret.json not found at {self.config.client_secret_path}. "
@@ -136,23 +148,22 @@ class GmailClient:
         flow = InstalledAppFlow.from_client_secrets_file(
             self.config.client_secret_path, self.config.gmail_scopes
         )
-        # Use urn:ietf:wg:oauth:2.0:oob redirect so Google shows the code on screen
         flow.redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
         auth_url, _ = flow.authorization_url(prompt="consent")
+        # Keep the same flow instance so the PKCE code_verifier matches
+        self._pending_flow = flow
         return auth_url
 
     def complete_oauth(self, code: str) -> None:
         """Complete the OAuth flow with an authorization code from the user."""
         self._assert_safe_scopes()
-        if not os.path.exists(self.config.client_secret_path):
-            raise FileNotFoundError("client_secret.json not found.")
-
-        flow = InstalledAppFlow.from_client_secrets_file(
-            self.config.client_secret_path, self.config.gmail_scopes
-        )
-        flow.redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
-        flow.fetch_token(code=code)
-        creds = flow.credentials
+        if self._pending_flow is None:
+            raise RuntimeError(
+                "No pending OAuth flow. Send an email command first to get the auth link."
+            )
+        self._pending_flow.fetch_token(code=code)
+        creds = self._pending_flow.credentials
+        self._pending_flow = None
         self._save_token(creds)
         self._service = build("gmail", "v1", credentials=creds)
         log.info("Gmail API authenticated via Telegram OAuth flow.")
@@ -287,6 +298,48 @@ class GmailClient:
             return results
         except HttpError as e:
             raise RuntimeError(f"Gmail API error searching '{query}': {e.status_code} {e.reason}") from e
+
+    async def find_contacts(self, name: str, n: int = 20) -> list[dict]:
+        """Search inbox and sent mail for email addresses matching a name.
+        Returns list of {name, email, source} dicts, deduplicated by email."""
+        # Search both directions: emails from and to this person
+        query = f"{name}"
+        try:
+            resp = await self._run(
+                self._svc().users().messages().list(
+                    userId="me", q=query, maxResults=n
+                ).execute
+            )
+            messages = resp.get("messages", [])
+            contacts: dict[str, dict] = {}  # email -> {name, email, source}
+            for m in messages:
+                meta = await self._run(
+                    self._svc().users().messages().get(
+                        userId="me", id=m["id"], format="metadata",
+                        metadataHeaders=["From", "To"]
+                    ).execute
+                )
+                headers = meta.get("payload", {}).get("headers", [])
+                for h in headers:
+                    hname = h.get("name", "").lower()
+                    hval = h.get("value", "")
+                    if hname in ("from", "to"):
+                        for entry in _parse_address_list(hval):
+                            addr = entry["email"].lower()
+                            # Skip own address
+                            if addr == "me" or not addr:
+                                continue
+                            if name.lower() in entry.get("display", "").lower() or \
+                               name.lower() in addr:
+                                if addr not in contacts:
+                                    contacts[addr] = {
+                                        "name": entry.get("display", ""),
+                                        "email": addr,
+                                        "source": hname,
+                                    }
+            return list(contacts.values())
+        except HttpError as e:
+            raise RuntimeError(f"Gmail API error searching contacts: {e.status_code} {e.reason}") from e
 
     async def send_email(self, to: str, subject: str, body: str) -> str:
         """Send a plain text email. Returns the sent message ID."""

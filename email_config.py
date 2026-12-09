@@ -31,6 +31,10 @@ class EmailAgentConfig(BaseSettings):
     haiku_model: str = "claude-haiku-4-5-20251001"
     sonnet_model: str = "claude-sonnet-4-6"
 
+    # User identity — used for email sign-offs
+    user_name: str = "Charles"
+    user_full_name: str = "Charles Humphrey"
+
     # Safety guardrails
     max_prompt_length: int = 2000
     max_feedback_length: int = 1000

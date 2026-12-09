@@ -97,3 +97,94 @@ class TestSentEmails:
         results = store.search_sent_emails(["project"])
         assert len(results) == 1
         assert results[0]["id"] == "1"
+
+
+class TestSearchResults:
+    def test_save_and_get(self):
+        store, _ = _make_store()
+        results = [
+            {"id": "msg1", "subject": "Hello", "sender": "alice@test.com", "date": "2025-01-01", "snippet": "Hi there"},
+            {"id": "msg2", "subject": "Meeting", "sender": "bob@test.com", "date": "2025-01-02", "snippet": "Tomorrow"},
+        ]
+        store.save_search_results(42, results)
+        r1 = store.get_search_result(42, 1)
+        assert r1 is not None
+        assert r1["email_id"] == "msg1"
+        r2 = store.get_search_result(42, 2)
+        assert r2["email_id"] == "msg2"
+
+    def test_get_nonexistent_position(self):
+        store, _ = _make_store()
+        assert store.get_search_result(42, 99) is None
+
+    def test_overwrite_clears_old(self):
+        store, _ = _make_store()
+        store.save_search_results(42, [
+            {"id": "old1", "subject": "Old", "sender": "x@y.com", "date": "", "snippet": ""},
+        ])
+        store.save_search_results(42, [
+            {"id": "new1", "subject": "New", "sender": "a@b.com", "date": "", "snippet": ""},
+        ])
+        assert store.get_search_result(42, 1)["email_id"] == "new1"
+        # Old results should be gone
+        results = store.get_search_results(42)
+        assert len(results) == 1
+
+    def test_get_all_results(self):
+        store, _ = _make_store()
+        store.save_search_results(42, [
+            {"id": f"msg{i}", "subject": f"S{i}", "sender": "x@y.com", "date": "", "snippet": ""}
+            for i in range(1, 4)
+        ])
+        all_results = store.get_search_results(42)
+        assert len(all_results) == 3
+        assert all_results[0]["email_id"] == "msg1"
+
+
+class TestContextEmail:
+    def test_save_and_get(self):
+        store, _ = _make_store()
+        email = {
+            "id": "msg123", "subject": "Project Update", "sender": "alice@test.com",
+            "date": "2025-01-15", "body": "Here is the latest update on the project.",
+        }
+        store.save_context_email(42, email)
+        ctx = store.get_context_email(42)
+        assert ctx is not None
+        assert ctx["email_id"] == "msg123"
+        assert ctx["subject"] == "Project Update"
+        assert ctx["body"] == "Here is the latest update on the project."
+
+    def test_get_nonexistent(self):
+        store, _ = _make_store()
+        assert store.get_context_email(999) is None
+
+    def test_overwrite(self):
+        store, _ = _make_store()
+        store.save_context_email(42, {"id": "old", "subject": "Old", "sender": "", "date": "", "body": ""})
+        store.save_context_email(42, {"id": "new", "subject": "New", "sender": "", "date": "", "body": ""})
+        ctx = store.get_context_email(42)
+        assert ctx["email_id"] == "new"
+
+
+class TestConversationContext:
+    def test_save_and_get(self):
+        store, _ = _make_store()
+        store.save_conversation_context(42, "read", "User read email from Alice about Project")
+        ctx = store.get_conversation_context(42)
+        assert ctx is not None
+        assert ctx["last_action"] == "read"
+        assert "Alice" in ctx["summary"]
+        assert ctx["updated_at"]  # should have a timestamp
+
+    def test_get_nonexistent(self):
+        store, _ = _make_store()
+        assert store.get_conversation_context(999) is None
+
+    def test_overwrite(self):
+        store, _ = _make_store()
+        store.save_conversation_context(42, "search", "User searched for invoices")
+        store.save_conversation_context(42, "read", "User read email #1")
+        ctx = store.get_conversation_context(42)
+        assert ctx["last_action"] == "read"
+        assert "email #1" in ctx["summary"]

@@ -85,7 +85,7 @@ class TestGmailClientSafety:
         }
         allowed_methods = {
             "fetch_inbox", "fetch_email", "fetch_sent", "search", "send_email",
-            "complete_oauth",
+            "complete_oauth", "find_contacts",
         }
         assert public_methods == allowed_methods, \
             f"Unexpected public methods: {public_methods - allowed_methods}"

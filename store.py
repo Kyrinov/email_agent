@@ -38,6 +38,30 @@ class EmailStore:
                     body       TEXT,
                     created_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS search_results (
+                    chat_id   INTEGER,
+                    position  INTEGER,
+                    email_id  TEXT,
+                    subject   TEXT,
+                    sender    TEXT,
+                    date      TEXT,
+                    snippet   TEXT,
+                    PRIMARY KEY (chat_id, position)
+                );
+                CREATE TABLE IF NOT EXISTS context_email (
+                    chat_id   INTEGER PRIMARY KEY,
+                    email_id  TEXT,
+                    subject   TEXT,
+                    sender    TEXT,
+                    date      TEXT,
+                    body      TEXT
+                );
+                CREATE TABLE IF NOT EXISTS conversation_context (
+                    chat_id     INTEGER PRIMARY KEY,
+                    last_action TEXT,
+                    summary     TEXT,
+                    updated_at  TEXT
+                );
             """)
 
     # --- Sent emails ---
@@ -123,3 +147,68 @@ class EmailStore:
             return conn.execute(
                 "SELECT 1 FROM pending_drafts WHERE chat_id = ?", (chat_id,)
             ).fetchone() is not None
+
+    # --- Search results (per chat, for "read N" picking) ---
+
+    def save_search_results(self, chat_id: int, results: list[dict]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM search_results WHERE chat_id = ?", (chat_id,))
+            for i, r in enumerate(results, 1):
+                conn.execute(
+                    "INSERT INTO search_results (chat_id, position, email_id, subject, sender, date, snippet) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (chat_id, i, r.get("id", ""), r.get("subject", ""),
+                     r.get("sender", ""), r.get("date", ""), r.get("snippet", "")),
+                )
+
+    def get_search_result(self, chat_id: int, position: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM search_results WHERE chat_id = ? AND position = ?",
+                (chat_id, position),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_search_results(self, chat_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM search_results WHERE chat_id = ? ORDER BY position",
+                (chat_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- Context email (last-read email for reply) ---
+
+    def save_context_email(self, chat_id: int, email: dict) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO context_email (chat_id, email_id, subject, sender, date, body) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (chat_id, email.get("id", ""), email.get("subject", ""),
+                 email.get("sender", ""), email.get("date", ""), email.get("body", "")),
+            )
+
+    def get_context_email(self, chat_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM context_email WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    # --- Conversation context (for LLM-based intent classification) ---
+
+    def save_conversation_context(self, chat_id: int, last_action: str, summary: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO conversation_context "
+                "(chat_id, last_action, summary, updated_at) VALUES (?, ?, ?, ?)",
+                (chat_id, last_action, summary, now),
+            )
+
+    def get_conversation_context(self, chat_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_context WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            return dict(row) if row else None

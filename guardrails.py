@@ -22,11 +22,15 @@ def validate_email_address(addr: str) -> str | None:
 def sanitize_error(e: Exception) -> str:
     """Return a user-safe error message without leaking internals."""
     msg = str(e)
-    # Strip API keys, file paths, or stack traces
-    if "api" in msg.lower() or "token" in msg.lower() or "credential" in msg.lower():
+    # Strip messages that may contain API keys, tokens, or credentials
+    if any(secret in msg.lower() for secret in ("api_key", "api-key", "x-api-key",
+                                                  "bearer ", "sk-", "credential")):
         return "A service error occurred. Please try again later."
-    if len(msg) > 200:
-        return "An unexpected error occurred. Please try again."
+    # Redact file paths
+    msg = re.sub(r"/home/\S+", "<path>", msg)
+    # Truncate but don't hide
+    if len(msg) > 300:
+        msg = msg[:300] + "..."
     return msg
 
 
